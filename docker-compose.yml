@@ -1,0 +1,88 @@
+version: '3.8'
+
+services:
+  # Frontend Next.js App
+  vortexplay-frontend:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://vortex:password@postgres:5432/vortexplay
+      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET=your-jwt-secret-key
+      - AWS_REGION=us-east-1
+      - S3_BUCKET=vortexplay-videos
+    depends_on:
+      - postgres
+      - redis
+      - golang-backend
+    networks:
+      - vortexplay-network
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_DB=vortexplay
+      - POSTGRES_USER=vortex
+      - POSTGRES_PASSWORD=password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - vortexplay-network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - vortexplay-network
+
+  # Golang Backend Service
+  golang-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=postgresql://vortex:password@postgres:5432/vortexplay
+      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET=your-jwt-secret-key
+      - AWS_REGION=us-east-1
+      - S3_BUCKET=vortexplay-videos
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - vortexplay-network
+
+  # Grafana Analytics
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+    networks:
+      - vortexplay-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  grafana_data:
+
+networks:
+  vortexplay-network:
+    driver: bridge
