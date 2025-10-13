@@ -1,50 +1,67 @@
-import { type NextRequest, NextResponse } from "next/server"
-import type { VideoData, VideoMetadata } from "@/types"
+import { NextRequest, NextResponse } from "next/server";
 
-export async function POST(request: NextRequest) {
+export const dynamic = "force-dynamic";
+
+export async function POST(req: NextRequest) {
   try {
-    const { url } = await request.json()
-
-    // Simulate JWT validation
-    const authHeader = request.headers.get("authorization")
-    if (!authHeader?.startsWith("Bearer ")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    const body = await req.json(); // { url }
+    const url = body?.url?.toString() ?? "";
+    if (!/^https?:\/\//i.test(url)) {
+      return NextResponse.json({ error: "Missing or invalid url" }, { status: 400 });
     }
 
-    // Simulate video processing with improved ingest speed (31% improvement)
-    await new Promise((resolve) => setTimeout(resolve, 1000)) // Reduced from ~1.5s
+    const base = process.env.BACKEND_URL || "http://127.0.0.1:8080";
+    const auth = req.headers.get("authorization") || ""; // <-- forward this
 
-    const metadata: VideoMetadata = {
-      resolution: "1920x1080",
-      bitrate: 5000,
-      codec: "H.264",
-      fileSize: Math.floor(Math.random() * 500000000), // Random file size
-      thumbnailUrl: `/placeholder.svg?height=180&width=320&query=video thumbnail`,
+    const res = await fetch(`${base}/api/videos/ingest`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(auth ? { authorization: auth } : {}), // <-- pass it through
+      },
+      body: JSON.stringify({ url }),
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      const msg = await res.text().catch(() => "");
+      return NextResponse.json({ error: msg || "Ingest failed" }, { status: res.status });
     }
 
-    const videoData: VideoData = {
-      id: `video_${Date.now()}`,
-      title: `Video ${Math.floor(Math.random() * 1000)}`,
-      url,
-      engagement: 0,
-      createdAt: new Date(),
+    const raw = (await res.json()) as any;
+
+    // normalize for the UI
+    const id = String(raw.id ?? raw.ID ?? raw.videoId ?? Date.now());
+
+    let meta: any = {};
+    try {
+      meta = typeof raw.metadata === "string" ? JSON.parse(raw.metadata) : (raw.metadata ?? {});
+    } catch {
+      meta = {};
+    }
+
+    const normalized = {
+      id,
+      title: raw.title ?? `Video ${id}`,
+      url: raw.url ?? url,
+      engagement: Number(raw.engagement ?? 0),
+      createdAt: raw.createdAt ? new Date(raw.createdAt) : new Date(),
       chartData: [{ name: "Start", value: 0, timestamp: Date.now() }],
-      metadata,
-      status: "ready",
-      s3Key: `videos/${Date.now()}.mp4`,
-      duration: Math.floor(Math.random() * 3600), // Random duration in seconds
-    }
+      metadata: {
+        resolution: meta.resolution ?? "1920x1080",
+        codec: meta.codec ?? "H.264",
+        bitrate: Number(meta.bitrate ?? 5000),
+        fileSize: Number(meta.fileSize ?? 0),
+        thumbnailUrl: meta.thumbnailUrl ?? "/placeholder.svg?height=180&width=320",
+      },
+      status: (raw.status as "ready" | "processing" | "failed") ?? "ready",
+      s3Key: raw.s3Key ?? raw.s3_key ?? undefined,
+      duration: Number(raw.duration ?? 0),
+    } as const;
 
-    // Simulate Redis caching
-    console.log("[v0] Caching video data in Redis:", videoData.id)
-
-    // Simulate PostgreSQL storage
-    console.log("[v0] Storing video metadata in PostgreSQL")
-
-    return NextResponse.json(videoData)
-  } catch (error) {
-    // Simulate 42% reduction in 500 errors with better error handling
-    console.error("[v0] Video ingest error:", error)
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+    return NextResponse.json(normalized);
+  } catch (err: any) {
+    console.error("[ingest proxy] error:", err?.message || err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
